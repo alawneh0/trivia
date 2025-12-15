@@ -1,0 +1,22 @@
+{
+  "name": "tv-game-server",
+  "version": "1.0.0",
+  "description": "TV Game App - Backend Server",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "nodemon index.js",
+    "seed": "node ../scripts/seedFirestore.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.3.1",
+    "express": "^5.1.0",
+    "firebase-admin": "^12.0.0",
+    "socket.io": "^4.8.1",
+    "uuid": "^8.3.2"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.11"
+  }
+}

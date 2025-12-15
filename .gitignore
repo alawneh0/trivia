@@ -1,0 +1,12 @@
+node_modules/
+.DS_Store
+.env
+*.local
+dist/
+build/
+coverage/
+.vscode/
+.idea/
+serviceAccountKey.json
+*.log
+.firebase/

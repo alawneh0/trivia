@@ -1,0 +1,883 @@
+import React, { useEffect, useState } from 'react';
+import { socket } from '../socket';
+import { QRCodeSVG } from 'qrcode.react';
+import { useTranslation } from 'react-i18next';
+import LanguageSwitcher from '../components/LanguageSwitcher';
+import { useSounds } from '../hooks/useSounds';
+
+const Host = () => {
+    const { t, i18n } = useTranslation();
+    const sounds = useSounds();
+    const [gameId, setGameId] = useState(null);
+    const [joinCode, setJoinCode] = useState(null);
+    const [players, setPlayers] = useState([]);
+    const [status, setStatus] = useState('LOADING'); // LOADING, LOBBY, VOTING, PLAYING, ENDED
+    const [currentQuestion, setCurrentQuestion] = useState(null);
+    const [timer, setTimer] = useState(0);
+    const [finalQuestions, setFinalQuestions] = useState([]);
+    const [scores, setScores] = useState({ Red: 0, Blue: 0 });
+    const [categories, setCategories] = useState([]);
+    const [categoryVotes, setCategoryVotes] = useState({});
+    const [selectedCategory, setSelectedCategory] = useState(null);
+    const [isTieBreaker, setIsTieBreaker] = useState(false);
+
+    const isArabic = i18n.language === 'ar';
+
+    // Broadcast language changes to all players
+    useEffect(() => {
+        if (gameId) {
+            socket.emit('set_language', { gameId, language: i18n.language });
+        }
+    }, [i18n.language, gameId]);
+
+    useEffect(() => {
+        // Prevent multiple game creations
+        if (gameId) return;
+
+        // Create Game - only once on mount
+        socket.emit('create_game', (response) => {
+            setGameId(response.gameId);
+            setJoinCode(response.joinCode);
+            setStatus('LOBBY');
+        });
+    }, [gameId]);
+
+    useEffect(() => {
+        // Listeners
+        socket.on('connect', () => {
+            console.log('Socket connected');
+        });
+
+        socket.on('disconnect', (reason) => {
+            console.log('Socket disconnected:', reason);
+        });
+
+        socket.on('connect_error', (error) => {
+            console.error('Socket connection error:', error);
+        });
+
+        socket.on('player_joined', (data) => {
+            setPlayers(data.players);
+        });
+
+        socket.on('voting_started', (data) => {
+            setStatus('VOTING');
+            setCategories(data.categories);
+            setCategoryVotes({});
+            setSelectedCategory(null); // Reset selected category
+        });
+
+        socket.on('voting_update', (data) => {
+            setCategoryVotes(data.categoryVotes);
+        });
+
+        socket.on('category_selected', (data) => {
+            setSelectedCategory(data.category);
+            setIsTieBreaker(data.isTie);
+            // Status stays VOTING to show the selected category for 3 seconds
+        });
+
+        socket.on('game_started', () => {
+            setStatus('PLAYING');
+            setCurrentQuestion(null); // Reset to show "Get Ready" state
+            setSelectedCategory(null); // Clear the selected category display
+        });
+
+        socket.on('game_reset', () => {
+            console.log('Game reset received');
+            setStatus('LOBBY');
+            setScores({ Red: 0, Blue: 0 });
+            setFinalQuestions([]);
+            setCategoryVotes({});
+            setSelectedCategory(null);
+        });
+
+        socket.on('new_question', (data) => {
+            setCurrentQuestion(data);
+            setTimer(data.duration);
+            // Play new question sound
+            sounds.playNewQuestion();
+            // Start tick-tock countdown
+            sounds.startTickTock(data.duration);
+        });
+
+        socket.on('timer_tick', (data) => {
+            // Use server timer for accuracy
+            setTimer(data.timeLeft);
+        });
+
+        socket.on('game_over', (data) => {
+            // Stop tick-tock and play game over sound
+            sounds.stopTickTock();
+            sounds.playGameOver();
+            
+            setStatus('ENDED');
+            setScores(data.scores);
+            setPlayers(data.players); // Final stats
+            setFinalQuestions(data.questions);
+        });
+
+        return () => {
+            // Stop sounds
+            sounds.stopTickTock();
+            
+            socket.off('connect');
+            socket.off('disconnect');
+            socket.off('connect_error');
+            socket.off('player_joined');
+            socket.off('voting_started');
+            socket.off('voting_update');
+            socket.off('category_selected');
+            socket.off('game_started');
+            socket.off('new_question');
+            socket.off('timer_tick');
+            socket.off('game_over');
+            socket.off('game_reset');
+        };
+    }, [sounds]); // Only sounds as dependency
+
+    const startGame = () => {
+        console.log('Starting game with gameId:', gameId);
+        socket.emit('start_game', { gameId });
+    };
+
+    const playAgain = () => {
+        console.log('Play again clicked with gameId:', gameId);
+        if (!gameId) {
+            console.error('No gameId available for play_again');
+            return;
+        }
+        socket.emit('play_again', { gameId });
+    };
+
+    const newGame = () => {
+        console.log('New game clicked with gameId:', gameId);
+        if (!gameId) {
+            console.error('No gameId available for reset_game');
+            return;
+        }
+        socket.emit('reset_game', { gameId });
+    };
+
+    if (status === 'LOADING') {
+        return (
+            <>
+                <LanguageSwitcher />
+                <div className="animate-fade-in">{t('host.creatingGame')}</div>
+            </>
+        );
+    }
+
+    if (status === 'LOBBY') {
+        const joinUrl = `${window.location.origin}/play?code=${joinCode}`;
+
+        return (
+            <>
+                <LanguageSwitcher />
+                <div className="card animate-fade-in" style={{ 
+                    width: '98vw', 
+                    maxWidth: '98vw',
+                    height: '90vh',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    padding: '2rem',
+                    overflow: 'hidden',
+                    boxSizing: 'border-box'
+                }}>
+                    <div>
+                        <h1 style={{ fontSize: '2.5rem', marginBottom: '1.5rem' }}>{t('host.joinTitle')}</h1>
+                        <div style={{ display: 'flex', justifyContent: 'space-around', alignItems: 'center', marginBottom: '2rem' }}>
+                            <div style={{ background: 'white', padding: '1rem', borderRadius: '1rem' }}>
+                                <QRCodeSVG value={joinUrl} size={180} />
+                            </div>
+                            <div style={{ textAlign: isArabic ? 'right' : 'left' }}>
+                                <h2 style={{ fontSize: '4rem', margin: 0, color: 'var(--accent-cyan)' }}>{joinCode}</h2>
+                                <p style={{ color: 'var(--text-secondary)', fontSize: '1.3rem' }}>{t('host.enterCode')}</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div style={{ 
+                        display: 'flex', 
+                        gap: '2rem', 
+                        justifyContent: 'center',
+                        flex: 1,
+                        overflow: 'hidden'
+                    }}>
+                        <div style={{ 
+                            flex: 1, 
+                            background: '#1e1b4b', 
+                            padding: '1.5rem', 
+                            borderRadius: '12px',
+                            border: '3px solid var(--accent-pink)',
+                            overflow: 'auto',
+                            maxHeight: '100%'
+                        }}>
+                            <h3 style={{ color: 'var(--accent-pink)', fontSize: '2rem', marginBottom: '1rem' }}>
+                                {t('host.redTeam')} ({players.filter(p => p.team === 'Red').length})
+                            </h3>
+                            <div style={{
+                                display: 'grid',
+                                gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))',
+                                gap: '0.75rem'
+                            }}>
+                                {players.filter(p => p.team === 'Red').map(p => (
+                                    <div key={p.id} style={{ 
+                                        padding: '0.75rem', 
+                                        background: '#0f172a',
+                                        borderRadius: '8px',
+                                        fontSize: '1.1rem',
+                                        textAlign: 'center',
+                                        border: '1px solid rgba(236, 72, 153, 0.3)'
+                                    }}>
+                                        {p.username}
+                                    </div>
+                                ))}
+                            </div>
+                            {players.filter(p => p.team === 'Red').length === 0 && (
+                                <p style={{ color: 'var(--text-secondary)', fontStyle: 'italic', textAlign: 'center', marginTop: '2rem', fontSize: '1.2rem' }}>
+                                    {isArabic ? 'في انتظار اللاعبين...' : 'Waiting for players...'}
+                                </p>
+                            )}
+                        </div>
+                        <div style={{ 
+                            flex: 1, 
+                            background: '#172554', 
+                            padding: '1.5rem', 
+                            borderRadius: '12px',
+                            border: '3px solid var(--accent-cyan)',
+                            overflow: 'auto',
+                            maxHeight: '100%'
+                        }}>
+                            <h3 style={{ color: 'var(--accent-cyan)', fontSize: '2rem', marginBottom: '1rem' }}>
+                                {t('host.blueTeam')} ({players.filter(p => p.team === 'Blue').length})
+                            </h3>
+                            <div style={{
+                                display: 'grid',
+                                gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))',
+                                gap: '0.75rem'
+                            }}>
+                                {players.filter(p => p.team === 'Blue').map(p => (
+                                    <div key={p.id} style={{ 
+                                        padding: '0.75rem', 
+                                        background: '#0f172a',
+                                        borderRadius: '8px',
+                                        fontSize: '1.1rem',
+                                        textAlign: 'center',
+                                        border: '1px solid rgba(6, 182, 212, 0.3)'
+                                    }}>
+                                        {p.username}
+                                    </div>
+                                ))}
+                            </div>
+                            {players.filter(p => p.team === 'Blue').length === 0 && (
+                                <p style={{ color: 'var(--text-secondary)', fontStyle: 'italic', textAlign: 'center', marginTop: '2rem', fontSize: '1.2rem' }}>
+                                    {isArabic ? 'في انتظار اللاعبين...' : 'Waiting for players...'}
+                                </p>
+                            )}
+                        </div>
+                    </div>
+
+                    <button 
+                        className="btn-primary" 
+                        onClick={startGame} 
+                        disabled={players.length === 0} 
+                        style={{ 
+                            fontSize: '1.8rem', 
+                            padding: '1.2rem 4rem',
+                            marginTop: '1.5rem',
+                            opacity: players.length === 0 ? 0.5 : 1,
+                            cursor: players.length === 0 ? 'not-allowed' : 'pointer'
+                        }}
+                    >
+                        {t('host.startGame')}
+                    </button>
+                </div>
+            </>
+        );
+    }
+
+    if (status === 'VOTING') {
+        return (
+            <>
+                <LanguageSwitcher />
+                <div className="card animate-fade-in" style={{ 
+                    width: '95vw', 
+                    maxWidth: '1400px', 
+                    height: '90vh',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    padding: '2rem',
+                    overflow: 'hidden',
+                    boxSizing: 'border-box'
+                }}>
+                    <div>
+                        <h1 style={{ 
+                            fontSize: '2.5rem', 
+                            marginBottom: '0.5rem', 
+                            background: 'linear-gradient(135deg, var(--accent-cyan), var(--accent-pink))', 
+                            WebkitBackgroundClip: 'text', 
+                            WebkitTextFillColor: 'transparent' 
+                        }}>
+                            {isArabic ? '🗳️ التصويت جارٍ...' : '🗳️ Voting in Progress...'}
+                        </h1>
+                        <p style={{ fontSize: '1.2rem', color: 'var(--text-secondary)', marginBottom: '1.5rem' }}>
+                            {isArabic ? 'اللاعبون يصوتون لفئة الأسئلة' : 'Players are voting for question category'}
+                        </p>
+                    </div>
+
+                    <div style={{ 
+                        display: 'grid', 
+                        gridTemplateColumns: 'repeat(4, 1fr)', 
+                        gap: '1.5rem',
+                        flex: selectedCategory ? '0 0 auto' : '1 1 auto',
+                        alignItems: 'stretch'
+                    }}>
+                        {categories.map((cat) => {
+                            const votes = categoryVotes[cat.id] || 0;
+                            const maxVotes = Math.max(...Object.values(categoryVotes), 0);
+                            const isLeading = votes > 0 && votes === maxVotes;
+                            
+                            return (
+                                <div
+                                    key={cat.id}
+                                    className="category-vote-card"
+                                    style={{
+                                        padding: '1.5rem',
+                                        borderRadius: '12px',
+                                        background: isLeading 
+                                            ? `linear-gradient(135deg, ${cat.color}33, ${cat.color}11)` 
+                                            : '#1e293b',
+                                        border: isLeading ? `3px solid ${cat.color}` : '2px solid #334155',
+                                        transition: 'all 0.3s ease',
+                                        transform: isLeading ? 'scale(1.05)' : 'scale(1)',
+                                        boxShadow: isLeading ? `0 8px 32px ${cat.color}44` : 'none',
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        justifyContent: 'center',
+                                        alignItems: 'center'
+                                    }}
+                                >
+                                    <div style={{ fontSize: '3rem', marginBottom: '0.5rem' }}>
+                                        {cat.icon}
+                                    </div>
+                                    <h3 style={{ 
+                                        fontSize: '1.3rem', 
+                                        textAlign: 'center', 
+                                        marginBottom: '0.5rem',
+                                        color: isLeading ? cat.color : 'white',
+                                        lineHeight: '1.2'
+                                    }}>
+                                        {isArabic ? cat.nameAr : cat.name}
+                                    </h3>
+                                    <div style={{
+                                        textAlign: 'center',
+                                        fontSize: '2.5rem',
+                                        fontWeight: 'bold',
+                                        color: cat.color,
+                                        marginBottom: '0.25rem'
+                                    }}>
+                                        {votes}
+                                    </div>
+                                    <div style={{ textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
+                                        {isArabic ? 'أصوات' : 'votes'}
+                                    </div>
+                                    {isLeading && votes > 0 && (
+                                        <div style={{
+                                            textAlign: 'center',
+                                            marginTop: '0.5rem',
+                                            color: cat.color,
+                                            fontSize: '1rem',
+                                            animation: 'pulse 2s infinite'
+                                        }}>
+                                            ⭐ {isArabic ? 'متقدم!' : 'Leading!'}
+                                        </div>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
+
+                    {selectedCategory && (
+                        <div style={{
+                            padding: '1.5rem',
+                            borderRadius: '16px',
+                            background: `linear-gradient(135deg, ${selectedCategory.color}22, ${selectedCategory.color}11)`,
+                            border: `2px solid ${selectedCategory.color}`,
+                            textAlign: 'center',
+                            animation: 'fadeIn 0.5s',
+                            marginTop: '1.5rem'
+                        }}>
+                            <div style={{ fontSize: '3rem', marginBottom: '0.5rem' }}>{selectedCategory.icon}</div>
+                            <h2 style={{ fontSize: '2rem', color: selectedCategory.color, marginBottom: '0.5rem' }}>
+                                {isArabic ? selectedCategory.nameAr : selectedCategory.name}
+                            </h2>
+                            <p style={{ fontSize: '1.2rem', color: 'var(--accent-green)' }}>
+                                {isTieBreaker 
+                                    ? (isArabic ? '🎲 تم اختيارها عشوائياً بعد التعادل' : '🎲 Randomly selected after tie')
+                                    : (isArabic ? '✓ الفئة المختارة!' : '✓ Category Selected!')
+                                }
+                            </p>
+                        </div>
+                    )}
+                </div>
+            </>
+        );
+    }
+
+    if (status === 'PLAYING' && currentQuestion) {
+        const questionText = isArabic && currentQuestion.questionAr ? currentQuestion.questionAr : currentQuestion.question;
+        const options = isArabic && currentQuestion.optionsAr ? currentQuestion.optionsAr : currentQuestion.options;
+
+        return (
+            <>
+                <LanguageSwitcher />
+                <div className="card animate-fade-in" style={{ 
+                    width: '95vw', 
+                    maxWidth: '1600px', 
+                    height: '90vh', 
+                    display: 'flex', 
+                    flexDirection: 'column', 
+                    justifyContent: 'space-between',
+                    padding: '2rem',
+                    overflow: 'hidden',
+                    boxSizing: 'border-box'
+                }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+                        <span style={{ fontSize: '1.5rem', color: 'var(--text-secondary)' }}>
+                            {t('host.question')} {currentQuestion.questionIndex} / {currentQuestion.totalQuestions}
+                        </span>
+                        <span style={{ 
+                            color: timer < 5 ? 'var(--accent-pink)' : 'white', 
+                            fontWeight: 'bold', 
+                            fontSize: '3rem',
+                            animation: timer < 5 ? 'pulse 1s infinite' : 'none'
+                        }}>
+                            {timer}s
+                        </span>
+                    </div>
+
+                    <h2 style={{ 
+                        fontSize: 'clamp(2rem, 4vw, 3.5rem)', 
+                        marginBottom: '2rem', 
+                        lineHeight: 1.3,
+                        textAlign: 'center',
+                        flex: '0 0 auto'
+                    }}>
+                        {questionText}
+                    </h2>
+
+                    <div style={{ 
+                        display: 'grid', 
+                        gridTemplateColumns: '1fr 1fr', 
+                        gap: '1.5rem', 
+                        flex: 1,
+                        alignItems: 'stretch'
+                    }}>
+                        {options.map((opt, idx) => (
+                            <div key={idx} style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                padding: '1.5rem',
+                                background: '#334155',
+                                borderRadius: '16px',
+                                fontSize: 'clamp(1.5rem, 3vw, 2.5rem)',
+                                fontWeight: 'bold',
+                                boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06)',
+                                textAlign: 'center',
+                                lineHeight: '1.3'
+                            }}>
+                                {opt}
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            </>
+        );
+    }
+
+    if (status === 'PLAYING' && !currentQuestion) {
+        return (
+            <>
+                <LanguageSwitcher />
+                <div className="animate-fade-in">{t('host.getReady')}</div>
+            </>
+        );
+    }
+
+    if (status === 'ENDED') {
+        const winnerKey = scores.Red > scores.Blue ? 'host.redTeam' : (scores.Blue > scores.Red ? 'host.blueTeam' : 'host.tie');
+        const winner = t(winnerKey);
+        
+        // Calculate player performance metrics
+        const totalQuestions = finalQuestions.length;
+        const playersWithStats = players.map(p => {
+            const correctAnswers = p.answers ? p.answers.filter((ansIdx, i) => {
+                const q = finalQuestions[i];
+                return q && ansIdx === q.correctIndex;
+            }).length : 0;
+            
+            return {
+                ...p,
+                correctAnswers
+            };
+        });
+
+        // Get best and worst for each team
+        const redPlayers = playersWithStats.filter(p => p.team === 'Red');
+        const bluePlayers = playersWithStats.filter(p => p.team === 'Blue');
+        
+        const bestRed = redPlayers.length > 0 ? redPlayers.reduce((max, p) => p.correctAnswers > max.correctAnswers ? p : max) : null;
+        const worstRed = redPlayers.length > 1 ? redPlayers.reduce((min, p) => p.correctAnswers < min.correctAnswers ? p : min) : null;
+        
+        const bestBlue = bluePlayers.length > 0 ? bluePlayers.reduce((max, p) => p.correctAnswers > max.correctAnswers ? p : max) : null;
+        const worstBlue = bluePlayers.length > 1 ? bluePlayers.reduce((min, p) => p.correctAnswers < min.correctAnswers ? p : min) : null;
+
+        return (
+            <>
+                <LanguageSwitcher />
+                <div className="card animate-fade-in" style={{ 
+                    width: '98vw', 
+                    maxWidth: '98vw',
+                    height: '90vh',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    padding: '1.5rem',
+                    overflow: 'hidden'
+                }}>
+                    <h1 style={{ fontSize: '2.5rem', marginBottom: '0.5rem', textAlign: 'center' }}>{t('host.gameOver')}</h1>
+                    <h2 style={{ 
+                        fontSize: '2rem', 
+                        color: winnerKey === 'host.tie' ? 'var(--accent-green)' : (winnerKey === 'host.redTeam' ? 'var(--accent-pink)' : 'var(--accent-cyan)'),
+                        marginBottom: '1rem',
+                        textAlign: 'center'
+                    }}>
+                        {winner} {winnerKey !== 'host.tie' && t('host.wins')}
+                    </h2>
+
+                    <div style={{ display: 'flex', gap: '3rem', justifyContent: 'center', marginBottom: '1.5rem' }}>
+                        <div style={{ textAlign: 'center' }}>
+                            <h3 style={{ color: 'var(--accent-pink)', fontSize: '1.5rem', marginBottom: '0.3rem' }}>{t('host.redTeam')}</h3>
+                            <div style={{ fontSize: '3rem', fontWeight: 'bold' }}>{scores.Red || 0}</div>
+                        </div>
+                        <div style={{ textAlign: 'center' }}>
+                            <h3 style={{ color: 'var(--accent-cyan)', fontSize: '1.5rem', marginBottom: '0.3rem' }}>{t('host.blueTeam')}</h3>
+                            <div style={{ fontSize: '3rem', fontWeight: 'bold' }}>{scores.Blue || 0}</div>
+                        </div>
+                    </div>
+
+                    {/* Player Performance - Simple Rows */}
+                    <div style={{ marginBottom: '1.5rem' }}>
+                        <h3 style={{ fontSize: '1.5rem', marginBottom: '1rem', textAlign: 'center' }}>
+                            {isArabic ? 'أداء اللاعبين' : 'Player Performance'}
+                        </h3>
+                        
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '2rem' }}>
+                            {/* Red Team */}
+                            <div>
+                                <div style={{ 
+                                    fontSize: '1.3rem', 
+                                    color: 'var(--accent-pink)', 
+                                    marginBottom: '0.5rem',
+                                    textAlign: 'center',
+                                    fontWeight: 'bold'
+                                }}>
+                                    {t('host.redTeam')}
+                                </div>
+                                {bestRed && (
+                                    <div style={{ 
+                                        display: 'flex', 
+                                        justifyContent: 'space-between', 
+                                        alignItems: 'center',
+                                        padding: '0.5rem 1rem',
+                                        background: 'rgba(236, 72, 153, 0.1)',
+                                        borderRadius: '8px',
+                                        marginBottom: '0.5rem'
+                                    }}>
+                                        <span style={{ fontSize: '1.2rem' }}>
+                                            🏆 {bestRed.username}
+                                        </span>
+                                        <span style={{ fontSize: '1.5rem', fontWeight: 'bold', color: 'var(--accent-green)' }}>
+                                            {bestRed.correctAnswers}/{totalQuestions}
+                                        </span>
+                                    </div>
+                                )}
+                                {worstRed && worstRed.username !== bestRed?.username && (
+                                    <div style={{ 
+                                        display: 'flex', 
+                                        justifyContent: 'space-between', 
+                                        alignItems: 'center',
+                                        padding: '0.5rem 1rem',
+                                        background: 'rgba(100, 100, 100, 0.1)',
+                                        borderRadius: '8px'
+                                    }}>
+                                        <span style={{ fontSize: '1.2rem' }}>
+                                            💪 {worstRed.username}
+                                        </span>
+                                        <span style={{ fontSize: '1.5rem', fontWeight: 'bold', color: '#94a3b8' }}>
+                                            {worstRed.correctAnswers}/{totalQuestions}
+                                        </span>
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Blue Team */}
+                            <div>
+                                <div style={{ 
+                                    fontSize: '1.3rem', 
+                                    color: 'var(--accent-cyan)', 
+                                    marginBottom: '0.5rem',
+                                    textAlign: 'center',
+                                    fontWeight: 'bold'
+                                }}>
+                                    {t('host.blueTeam')}
+                                </div>
+                                {bestBlue && (
+                                    <div style={{ 
+                                        display: 'flex', 
+                                        justifyContent: 'space-between', 
+                                        alignItems: 'center',
+                                        padding: '0.5rem 1rem',
+                                        background: 'rgba(6, 182, 212, 0.1)',
+                                        borderRadius: '8px',
+                                        marginBottom: '0.5rem'
+                                    }}>
+                                        <span style={{ fontSize: '1.2rem' }}>
+                                            🏆 {bestBlue.username}
+                                        </span>
+                                        <span style={{ fontSize: '1.5rem', fontWeight: 'bold', color: 'var(--accent-green)' }}>
+                                            {bestBlue.correctAnswers}/{totalQuestions}
+                                        </span>
+                                    </div>
+                                )}
+                                {worstBlue && worstBlue.username !== bestBlue?.username && (
+                                    <div style={{ 
+                                        display: 'flex', 
+                                        justifyContent: 'space-between', 
+                                        alignItems: 'center',
+                                        padding: '0.5rem 1rem',
+                                        background: 'rgba(100, 100, 100, 0.1)',
+                                        borderRadius: '8px'
+                                    }}>
+                                        <span style={{ fontSize: '1.2rem' }}>
+                                            💪 {worstBlue.username}
+                                        </span>
+                                        <span style={{ fontSize: '1.5rem', fontWeight: 'bold', color: '#94a3b8' }}>
+                                            {worstBlue.correctAnswers}/{totalQuestions}
+                                        </span>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '1.5rem', justifyContent: 'center' }}>
+                        <button className="btn-primary" onClick={playAgain} style={{ fontSize: '1.5rem', padding: '1rem 3rem' }}>
+                            {t('host.playAgain')}
+                        </button>
+                        <button className="btn-secondary" onClick={newGame} style={{ fontSize: '1.5rem', padding: '1rem 3rem' }}>
+                            {t('host.newGame')}
+                        </button>
+                    </div>
+                </div>
+            </>
+        );
+    }
+
+        return (
+            <>
+                <LanguageSwitcher />
+                <div className="card animate-fade-in" style={{ 
+                    width: '98vw', 
+                    maxWidth: '98vw',
+                    height: '90vh',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    padding: '2rem',
+                    overflow: 'hidden'
+                }}>
+                    <h1 style={{ fontSize: '3rem', marginBottom: '1rem' }}>{t('host.gameOver')}</h1>
+                    <h2 style={{ 
+                        fontSize: '2.5rem', 
+                        color: winnerKey === 'host.tie' ? 'var(--accent-green)' : (winnerKey === 'host.redTeam' ? 'var(--accent-pink)' : 'var(--accent-cyan)'),
+                        marginBottom: '2rem'
+                    }}>
+                        {winner} {winnerKey !== 'host.tie' && t('host.wins')}
+                    </h2>
+
+                    <div style={{ display: 'flex', gap: '4rem', justifyContent: 'center', marginBottom: '3rem' }}>
+                        <div style={{ textAlign: 'center' }}>
+                            <h3 style={{ color: 'var(--accent-pink)', fontSize: '2rem', marginBottom: '0.5rem' }}>{t('host.redTeam')}</h3>
+                            <div style={{ fontSize: '4rem', fontWeight: 'bold' }}>{scores.Red || 0}</div>
+                        </div>
+                        <div style={{ textAlign: 'center' }}>
+                            <h3 style={{ color: 'var(--accent-cyan)', fontSize: '2rem', marginBottom: '0.5rem' }}>{t('host.blueTeam')}</h3>
+                            <div style={{ fontSize: '4rem', fontWeight: 'bold' }}>{scores.Blue || 0}</div>
+                        </div>
+                    </div>
+
+                    <div style={{ 
+                        display: 'grid',
+                        gridTemplateColumns: '1fr 1fr',
+                        gap: '3rem',
+                        flex: 1,
+                        marginBottom: '2rem'
+                    }}>
+                        {/* Red Team */}
+                        <div style={{
+                            background: 'linear-gradient(135deg, #1e1b4b, #0f172a)',
+                            borderRadius: '12px',
+                            padding: '1.5rem',
+                            border: '3px solid var(--accent-pink)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '1rem'
+                        }}>
+                            <h3 style={{ 
+                                fontSize: '1.8rem', 
+                                color: 'var(--accent-pink)', 
+                                textAlign: 'center',
+                                marginBottom: '0.5rem'
+                            }}>
+                                {t('host.redTeam')}
+                            </h3>
+                            
+                            {bestRed && (
+                                <div style={{
+                                    background: 'linear-gradient(135deg, rgba(236, 72, 153, 0.2), rgba(236, 72, 153, 0.05))',
+                                    borderRadius: '10px',
+                                    padding: '1.2rem',
+                                    border: '2px solid var(--accent-pink)',
+                                    textAlign: 'center'
+                                }}>
+                                    <div style={{ fontSize: '2rem', marginBottom: '0.3rem' }}>🏆</div>
+                                    <div style={{ fontSize: '1rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>
+                                        {isArabic ? 'أفضل لاعب' : 'Best Player'}
+                                    </div>
+                                    <div style={{ fontSize: '1.8rem', fontWeight: 'bold', marginBottom: '0.3rem' }}>
+                                        {bestRed.username}
+                                    </div>
+                                    <div style={{ fontSize: '2.2rem', fontWeight: 'bold', color: 'var(--accent-green)' }}>
+                                        {bestRed.correctAnswers}/{totalQuestions}
+                                    </div>
+                                    <div style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
+                                        {isArabic ? 'إجابات صحيحة' : 'Correct Answers'}
+                                    </div>
+                                </div>
+                            )}
+                            
+                            {worstRed && redPlayers.length > 1 && (
+                                <div style={{
+                                    background: 'rgba(15, 23, 42, 0.5)',
+                                    borderRadius: '10px',
+                                    padding: '1.2rem',
+                                    border: '2px solid #475569',
+                                    textAlign: 'center'
+                                }}>
+                                    <div style={{ fontSize: '1.8rem', marginBottom: '0.3rem' }}>💪</div>
+                                    <div style={{ fontSize: '1rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>
+                                        {isArabic ? 'يحتاج تحسين' : 'Needs Improvement'}
+                                    </div>
+                                    <div style={{ fontSize: '1.5rem', fontWeight: 'bold', marginBottom: '0.3rem' }}>
+                                        {worstRed.username}
+                                    </div>
+                                    <div style={{ fontSize: '1.8rem', fontWeight: 'bold', color: '#94a3b8' }}>
+                                        {worstRed.correctAnswers}/{totalQuestions}
+                                    </div>
+                                    <div style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
+                                        {isArabic ? 'إجابات صحيحة' : 'Correct Answers'}
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Blue Team */}
+                        <div style={{
+                            background: 'linear-gradient(135deg, #172554, #0f172a)',
+                            borderRadius: '12px',
+                            padding: '1.5rem',
+                            border: '3px solid var(--accent-cyan)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '1rem'
+                        }}>
+                            <h3 style={{ 
+                                fontSize: '1.8rem', 
+                                color: 'var(--accent-cyan)', 
+                                textAlign: 'center',
+                                marginBottom: '0.5rem'
+                            }}>
+                                {t('host.blueTeam')}
+                            </h3>
+                            
+                            {bestBlue && (
+                                <div style={{
+                                    background: 'linear-gradient(135deg, rgba(6, 182, 212, 0.2), rgba(6, 182, 212, 0.05))',
+                                    borderRadius: '10px',
+                                    padding: '1.2rem',
+                                    border: '2px solid var(--accent-cyan)',
+                                    textAlign: 'center'
+                                }}>
+                                    <div style={{ fontSize: '2rem', marginBottom: '0.3rem' }}>🏆</div>
+                                    <div style={{ fontSize: '1rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>
+                                        {isArabic ? 'أفضل لاعب' : 'Best Player'}
+                                    </div>
+                                    <div style={{ fontSize: '1.8rem', fontWeight: 'bold', marginBottom: '0.3rem' }}>
+                                        {bestBlue.username}
+                                    </div>
+                                    <div style={{ fontSize: '2.2rem', fontWeight: 'bold', color: 'var(--accent-green)' }}>
+                                        {bestBlue.correctAnswers}/{totalQuestions}
+                                    </div>
+                                    <div style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
+                                        {isArabic ? 'إجابات صحيحة' : 'Correct Answers'}
+                                    </div>
+                                </div>
+                            )}
+                            
+                            {worstBlue && bluePlayers.length > 1 && (
+                                <div style={{
+                                    background: 'rgba(15, 23, 42, 0.5)',
+                                    borderRadius: '10px',
+                                    padding: '1.2rem',
+                                    border: '2px solid #475569',
+                                    textAlign: 'center'
+                                }}>
+                                    <div style={{ fontSize: '1.8rem', marginBottom: '0.3rem' }}>💪</div>
+                                    <div style={{ fontSize: '1rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>
+                                        {isArabic ? 'يحتاج تحسين' : 'Needs Improvement'}
+                                    </div>
+                                    <div style={{ fontSize: '1.5rem', fontWeight: 'bold', marginBottom: '0.3rem' }}>
+                                        {worstBlue.username}
+                                    </div>
+                                    <div style={{ fontSize: '1.8rem', fontWeight: 'bold', color: '#94a3b8' }}>
+                                        {worstBlue.correctAnswers}/{totalQuestions}
+                                    </div>
+                                    <div style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
+                                        {isArabic ? 'إجابات صحيحة' : 'Correct Answers'}
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '1.5rem', justifyContent: 'center' }}>
+                        <button className="btn-primary" onClick={playAgain} style={{ fontSize: '1.5rem', padding: '1rem 3rem' }}>
+                            {t('host.playAgain')}
+                        </button>
+                        <button className="btn-secondary" onClick={newGame} style={{ fontSize: '1.5rem', padding: '1rem 3rem' }}>
+                            {t('host.newGame')}
+                        </button>
+                    </div>
+                </div>
+            </>
+        );
+    }
+
+    return null;
+};
+
+export default Host;
